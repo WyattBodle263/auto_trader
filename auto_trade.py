@@ -174,10 +174,15 @@ def main() -> None:
                 except Exception as exc:
                     print(f"[{symbol}] buy order failed: {exc}", file=sys.stderr)
 
-        elif signal.action == "SELL" and signal.action != previous and held_qty > 0:
+        elif signal.action == "SELL" and held_qty > 0:
             if _bought_today(signal_state, symbol, today):
                 print(f"[{symbol}] SELL signal but bought today -- holding to avoid a cash-account violation")
-            else:
+                # Deliberately skip state.set_action below: don't record this
+                # as "handled," so every run keeps re-checking until the
+                # hold expires (otherwise "previous == SELL" would make the
+                # unchanged-signal check above suppress retries forever).
+                continue
+            if signal.action != previous:
                 try:
                     alpaca_client.submit_sell_all(client, symbol, held_qty)
                     _text(cfg, f"SOLD {held_qty} shares of {symbol}: {signal.reason}")

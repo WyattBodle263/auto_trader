@@ -17,16 +17,31 @@ future results.
 
 ## How the strategy works
 
-- **Trend filter:** SMA(fast) vs SMA(slow), default 20 vs 50 days.
-- **Momentum confirmation:** a fresh MACD line/signal-line crossover.
-- **Guard rail:** RSI must not already be overbought (for a BUY) or oversold
-  (for a SELL).
+`auto_trade.py` evaluates `BAR_TIMEFRAME_MINUTES` bars (default 15-minute),
+intended to run on a matching cadence (every 15 min during market hours),
+not once a day. `main.py` (advisory) still uses daily bars.
 
-A BUY or SELL only fires when the trend and the MACD crossover agree in the
-same run. Everything else is HOLD. You're only texted when a symbol's signal
-*changes* from the last run, so you won't get the same text every day.
+A BUY or SELL fires on **either** of two independent (alternative) triggers:
+
+1. **Trend + momentum:** SMA(fast) vs SMA(slow) agrees with a fresh MACD
+   line/signal-line crossover.
+2. **Candlestick pattern:** a recognized shape on the latest bar(s) --
+   bullish/bearish engulfing, hammer/shooting star, morning/evening star
+   (see `app/candlestick.py`). These are classic, widely-documented patterns,
+   **not** a "proven" or "best" method -- there's no strong academic
+   consensus that candlestick patterns have a real statistical edge in
+   modern liquid markets after costs.
+
+Either path still requires RSI to not already be overbought (BUY) / oversold
+(SELL) as a guard rail. Everything else is HOLD. You're only notified when a
+symbol's signal *changes* from the last run, so you won't get repeat alerts.
 
 Tune thresholds via environment variables (see `.env.example`).
+
+**Nothing here "reliably compounds" on its own.** Running more often doesn't
+increase expected return -- shorter timeframes mean more noise (more false
+signals) and more transaction friction (more trades crossing the bid-ask
+spread), not a better algorithm.
 
 ## One-time setup
 
@@ -74,11 +89,22 @@ left before overbought. That score linearly scales the position between
 same indicators already driving the BUY/SELL decision — not a separate model,
 and not a claim that higher conviction means higher expected return.
 
-Built-in safety limits (tune in `.env`):
+Built-in safety limits:
 - `MIN_POSITION_SIZE_PCT` / `MAX_POSITION_SIZE_PCT` — the sizing range above
-  (defaults 2%-10% of equity).
+  (defaults 2%-10% of equity, tune in `.env`).
 - `MAX_DAILY_LOSS_PCT` — daily loss kill switch (default 3%). Once tripped,
-  it places zero new orders for the rest of that run and just texts you.
+  it places zero new orders for the rest of that run and just notifies you.
+- **Never trades on margin** — every BUY is capped to actual available cash
+  (`alpaca_client.get_cash`), even on a margin-enabled account where
+  Alpaca's `buying_power` would allow more. A qualifying signal with no cash
+  left just gets skipped. This is not configurable, since the whole point is
+  to prevent uncontrolled leverage growth from repeated BUYs.
+- **Never sells a position the same exchange day it was bought** — hardcoded,
+  not configurable. This account is cash-settled (not margin), and rapid
+  same-day buy/sell cycles risk a "good faith violation" that can get a cash
+  account restricted to settled-funds-only trading for 90 days. A SELL
+  signal (trend, pattern, or trailing stop) on something bought today just
+  waits one more day.
 
 These are basic guardrails, not a substitute for watching the account. There
 is no limit on how many *different* symbols in `WATCHLIST_SYMBOLS` can signal
@@ -101,10 +127,22 @@ from you. It's off by default — only turn it on after you've watched the
 watchlist-only behavior for a while and trust it, and start with a low
 `MAX_NEW_SCREENER_POSITIONS` (default 3).
 
-### 3. Twilio (SMS)
-Create an account at https://www.twilio.com, buy a phone number (~$1/mo),
-and set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`
-(your Twilio number), and `TWILIO_TO_NUMBER` (your cell, e.g. `+15551234567`).
+### 3. Notifications: email and/or Twilio SMS (either, or both)
+Both channels are independent and optional -- `auto_trade.py` sends through
+whichever is configured.
+
+**Email (simpler, recommended):** set `SMTP_HOST`/`SMTP_PORT`/`SMTP_USERNAME`/
+`SMTP_PASSWORD`/`EMAIL_FROM`/`EMAIL_TO`. For iCloud Mail: `smtp.mail.me.com`,
+port 587, and an **app-specific password** from appleid.apple.com (never
+your real Apple ID password). Gmail and other providers work the same way
+with their own SMTP host and app password.
+
+**Twilio SMS:** create an account at https://www.twilio.com, buy a number,
+and set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and
+`TWILIO_TO_NUMBER`. US numbers require A2P 10DLC campaign registration
+before SMS will actually send -- budget for review time and note that the
+campaign must describe genuine application-to-person business messaging,
+not personal/peer-to-peer use, or it will be rejected.
 
 ### 4. Run it locally first
 ```bash
@@ -123,10 +161,12 @@ Confirm you see sensible BUY/HOLD/SELL output before deploying either one.
 3. Add a **Volume** mounted at `/data` so `state.json` persists between cron
    runs — otherwise every run looks like a fresh signal and you'll get
    duplicate texts/orders.
-4. Set the service's cron schedule (weekdays ~4:05pm ET, i.e. shortly after
-   market close — adjust for daylight saving). The Dockerfile defaults to
-   running `auto_trade.py`; override the start command to `python main.py`
-   if you want the advisory-only script instead.
+4. Set the service's cron schedule. `auto_trade.py` is intended to run every
+   `BAR_TIMEFRAME_MINUTES` (default 15) during market hours -- e.g.
+   `*/15 14-21 * * 1-5` (roughly 9am-4:45pm ET; adjust the hour range for
+   daylight saving). The Dockerfile defaults to running `auto_trade.py`;
+   override the start command to `python main.py` for the advisory-only
+   script (which should instead run once daily, shortly after close).
 
 ## Limitations, read before relying on this
 

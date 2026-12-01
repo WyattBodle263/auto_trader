@@ -40,12 +40,12 @@ def main() -> None:
             time.sleep(ALPHA_VANTAGE_DELAY_SECONDS)
 
         try:
-            closes = market_data.get_daily_closes(symbol, cfg.ALPHAVANTAGE_API_KEY)
+            ohlc = market_data.get_daily_ohlc(symbol, cfg.ALPHAVANTAGE_API_KEY)
         except Exception as exc:
             print(f"[{symbol}] skipped, price fetch failed: {exc}", file=sys.stderr)
             continue
 
-        signal = evaluate(symbol, closes, cfg)
+        signal = evaluate(symbol, ohlc, cfg)
         print(f"[{symbol}] {signal.action}: {signal.reason}")
 
         previous = state.last_action(signal_state, symbol)

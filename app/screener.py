@@ -27,13 +27,13 @@ def find_new_buy_candidates(
     candidates, not a claim that these are the "best" stocks to own.
     """
     universe = [s for s in load_universe() if s not in exclude_symbols]
-    price_data = market_data.get_daily_closes_batch(universe, cfg)
+    price_data = market_data.get_bars_batch(universe, cfg)
 
     candidates = []
-    for symbol, closes in price_data.items():
-        signal = evaluate(symbol, closes, cfg)
+    for symbol, ohlc in price_data.items():
+        signal = evaluate(symbol, ohlc, cfg)
         if signal.action == "BUY":
-            candidates.append((signal, float(closes.iloc[-1])))
+            candidates.append((signal, float(ohlc["close"].iloc[-1])))
 
     candidates.sort(key=lambda pair: pair[0].conviction, reverse=True)
     return candidates[:max_candidates]

@@ -3,10 +3,12 @@ builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 
 [deploy]
-# Weekdays, 21:05 UTC = ~4:05pm ET (adjust by 1hr for daylight saving).
-cronSchedule = "5 21 * * 1-5"
+# Every 15 min, weekdays, roughly covering US market hours (14:00-21:45 UTC
+# = ~9am-4:45pm ET -- adjust by 1hr for daylight saving). Matches
+# BAR_TIMEFRAME_MINUTES=15: no point polling faster than the bars update.
+cronSchedule = "*/15 14-21 * * 1-5"
 numReplicas = 1
 restartPolicyType = "NEVER"
-# Dockerfile's default CMD runs main.py (advisory/SMS-only). To run the
-# fully-automated trader instead, override Railway's start command to:
-#   python auto_trade.py
+# Dockerfile's default CMD runs auto_trade.py (fully automated). To run the
+# advisory-only/Fidelity script instead, override Railway's start command to:
+#   python main.py

@@ -5,7 +5,7 @@ import requests
 from alpaca.data.enums import DataFeed
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockBarsRequest
-from alpaca.data.timeframe import TimeFrame
+from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 
 ALPHA_VANTAGE_URL = "https://www.alphavantage.co/query"
 
@@ -14,32 +14,33 @@ class MarketDataError(Exception):
     pass
 
 
-def get_daily_closes_alpaca(symbol: str, cfg, lookback_days: int = 150) -> pd.Series:
-    """Returns daily closing prices for `symbol`, oldest -> newest, using
-    Alpaca's own market data (free with any Alpaca account, much higher rate
-    limit than Alpha Vantage's free tier). Used by auto_trade.py.
-    """
-    return get_daily_closes_batch([symbol], cfg, lookback_days)[symbol]
+def _bar_timeframe(cfg) -> TimeFrame:
+    return TimeFrame(cfg.BAR_TIMEFRAME_MINUTES, TimeFrameUnit.Minute)
 
 
-def get_daily_closes_batch(
-    symbols: list[str], cfg, lookback_days: int = 150, chunk_size: int = 100
-) -> dict:
-    """Same as get_daily_closes_alpaca but for many symbols at once -- a
-    single Alpaca request can cover `chunk_size` symbols, which is far
-    cheaper than one request per symbol when scanning a large universe.
-    Symbols with no data (delisted, bad ticker, etc.) are simply omitted
-    from the result rather than raising.
+def get_bars_alpaca(symbol: str, cfg) -> pd.DataFrame:
+    """Returns OHLC bars for `symbol`, oldest -> newest, at cfg.BAR_TIMEFRAME_MINUTES
+    granularity, using Alpaca's own market data. Used by auto_trade.py."""
+    return get_bars_batch([symbol], cfg)[symbol]
+
+
+def get_bars_batch(symbols: list[str], cfg, chunk_size: int = 100) -> dict:
+    """Same as get_bars_alpaca but for many symbols at once -- a single
+    Alpaca request can cover `chunk_size` symbols, which is far cheaper than
+    one request per symbol when scanning a large universe. Symbols with no
+    data (delisted, bad ticker, etc.) are simply omitted from the result
+    rather than raising. Returns {symbol: DataFrame[open, high, low, close]}.
     """
     client = StockHistoricalDataClient(cfg.ALPACA_API_KEY, cfg.ALPACA_SECRET_KEY)
-    start = datetime.utcnow() - timedelta(days=lookback_days)
+    start = datetime.utcnow() - timedelta(days=cfg.BAR_LOOKBACK_DAYS)
+    timeframe = _bar_timeframe(cfg)
 
     result: dict = {}
     for i in range(0, len(symbols), chunk_size):
         chunk = symbols[i : i + chunk_size]
         request = StockBarsRequest(
             symbol_or_symbols=chunk,
-            timeframe=TimeFrame.Day,
+            timeframe=timeframe,
             start=start,
             feed=DataFeed.IEX,
         )
@@ -48,14 +49,23 @@ def get_daily_closes_batch(
             rows = bars.data.get(symbol, [])
             if not rows:
                 continue
-            closes = {bar.timestamp: float(bar.close) for bar in rows}
-            result[symbol] = pd.Series(closes).sort_index()
+            df = pd.DataFrame(
+                {
+                    "open": [float(b.open) for b in rows],
+                    "high": [float(b.high) for b in rows],
+                    "low": [float(b.low) for b in rows],
+                    "close": [float(b.close) for b in rows],
+                },
+                index=[b.timestamp for b in rows],
+            )
+            result[symbol] = df.sort_index()
 
     return result
 
 
-def get_daily_closes(symbol: str, api_key: str, outputsize: str = "compact") -> pd.Series:
-    """Returns daily closing prices for `symbol`, oldest -> newest.
+def get_daily_ohlc(symbol: str, api_key: str, outputsize: str = "compact") -> pd.DataFrame:
+    """Returns daily OHLC bars for `symbol`, oldest -> newest, via Alpha
+    Vantage. Used only by main.py (advisory path).
 
     outputsize="compact" = last ~100 trading days (enough for SMA50/RSI14/MACD).
     Use "full" if you raise SMA_SLOW above ~80.
@@ -77,7 +87,13 @@ def get_daily_closes(symbol: str, api_key: str, outputsize: str = "compact") -> 
     if series is None:
         raise MarketDataError(f"No price data for {symbol}: {data}")
 
-    closes = {date: float(values["4. close"]) for date, values in series.items()}
-    s = pd.Series(closes).sort_index()
-    s.index = pd.to_datetime(s.index)
-    return s
+    df = pd.DataFrame(
+        {
+            "open": {d: float(v["1. open"]) for d, v in series.items()},
+            "high": {d: float(v["2. high"]) for d, v in series.items()},
+            "low": {d: float(v["3. low"]) for d, v in series.items()},
+            "close": {d: float(v["4. close"]) for d, v in series.items()},
+        }
+    ).sort_index()
+    df.index = pd.to_datetime(df.index)
+    return df

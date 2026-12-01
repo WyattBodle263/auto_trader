@@ -58,6 +58,11 @@ class Config:
         if s.strip()
     ]
 
+    # Bar granularity auto_trade.py evaluates. 15 min matches a 15-min cron
+    # cadence -- there's no point polling more often than the bars update.
+    BAR_TIMEFRAME_MINUTES = _int("BAR_TIMEFRAME_MINUTES", 15)
+    BAR_LOOKBACK_DAYS = _int("BAR_LOOKBACK_DAYS", 10)
+
     SMA_FAST = _int("SMA_FAST", 20)
     SMA_SLOW = _int("SMA_SLOW", 50)
     RSI_PERIOD = _int("RSI_PERIOD", 14)

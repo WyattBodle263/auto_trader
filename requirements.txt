@@ -5,3 +5,4 @@ twilio>=9.0.0
 python-dotenv>=1.0
 flask>=3.0
 alpaca-py>=0.30.0
+tzdata>=2024.1

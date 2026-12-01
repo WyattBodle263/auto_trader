@@ -42,6 +42,14 @@ class Config:
     TWILIO_FROM_NUMBER = os.environ.get("TWILIO_FROM_NUMBER")
     TWILIO_TO_NUMBER = os.environ.get("TWILIO_TO_NUMBER")
 
+    # --- Email notifications (SMTP), used instead of/alongside Twilio SMS ---
+    SMTP_HOST = os.environ.get("SMTP_HOST")
+    SMTP_PORT = _int("SMTP_PORT", 465)
+    SMTP_USERNAME = os.environ.get("SMTP_USERNAME")
+    SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD")
+    EMAIL_FROM = os.environ.get("EMAIL_FROM")
+    EMAIL_TO = os.environ.get("EMAIL_TO")
+
     # Comma-separated symbols auto_trade.py considers for new BUYs
     # (existing Alpaca positions are always checked for SELL regardless).
     WATCHLIST_SYMBOLS = [

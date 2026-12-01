@@ -13,6 +13,13 @@ def get_equity(client: TradingClient) -> float:
     return float(client.get_account().equity)
 
 
+def get_cash(client: TradingClient) -> float:
+    """Actual settled cash -- NOT buying power, which on a margin account can
+    be ~2x cash. Used to cap BUYs so the bot never borrows on margin, even if
+    Alpaca's buying_power would allow it."""
+    return float(client.get_account().cash)
+
+
 def get_day_pl_pct(client: TradingClient) -> float:
     """Unrealized + realized change in account equity since yesterday's close,
     as a fraction (e.g. -0.02 = down 2% today)."""

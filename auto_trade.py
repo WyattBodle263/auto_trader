@@ -8,6 +8,9 @@ READ THIS FIRST:
   are comfortable with what it does.
 - A tripped daily-loss kill switch stops ALL new orders for the rest of the
   run and just texts you instead.
+- NEVER trades on margin. Every BUY is capped to actual available cash, even
+  on a margin-enabled account where Alpaca's buying_power would allow more.
+  A signal that qualifies but there's no cash left for just gets skipped.
 - Position size on a new BUY isn't a flat percentage -- it scales with that
   signal's conviction score (trend strength + momentum strength + RSI
   headroom), between MIN_POSITION_SIZE_PCT and MAX_POSITION_SIZE_PCT of
@@ -30,9 +33,17 @@ READ THIS FIRST:
 
 import sys
 
-from app import alpaca_client, market_data, notifier, risk, screener, state
+from app import alpaca_client, email_notifier, market_data, notifier, risk, screener, state
 from app.config import Config
 from app.strategy import Signal, evaluate
+
+MIN_BUY_USD = 1.0
+
+
+def _cash_capped_notional(desired_usd: float, available_cash: float) -> float:
+    """Never spend more than actual settled cash -- this account must never
+    trade on margin, regardless of what Alpaca's buying_power would allow."""
+    return max(0.0, min(desired_usd, available_cash))
 
 
 def _text(cfg, message: str) -> None:
@@ -42,6 +53,11 @@ def _text(cfg, message: str) -> None:
             notifier.send_signal(Signal("ACCOUNT", "INFO", message), cfg)
         except Exception as exc:
             print(f"SMS send failed (trading logic unaffected): {exc}", file=sys.stderr)
+    if cfg.SMTP_HOST and cfg.EMAIL_FROM and cfg.EMAIL_TO:
+        try:
+            email_notifier.send_email("Trading bot update", message, cfg)
+        except Exception as exc:
+            print(f"Email send failed (trading logic unaffected): {exc}", file=sys.stderr)
 
 
 def _handle_held_position(client, cfg, signal_state, symbol, position, current_price, actions_taken):
@@ -72,8 +88,10 @@ def _handle_held_position(client, cfg, signal_state, symbol, position, current_p
 def main() -> None:
     cfg = Config()
     cfg.require("ALPACA_API_KEY", "ALPACA_SECRET_KEY")
-    if not (cfg.TWILIO_ACCOUNT_SID and cfg.TWILIO_FROM_NUMBER and cfg.TWILIO_TO_NUMBER):
-        print("Twilio not fully configured -- logging actions to console only, no SMS.")
+    sms_ready = cfg.TWILIO_ACCOUNT_SID and cfg.TWILIO_FROM_NUMBER and cfg.TWILIO_TO_NUMBER
+    email_ready = cfg.SMTP_HOST and cfg.EMAIL_FROM and cfg.EMAIL_TO
+    if not sms_ready and not email_ready:
+        print("No notification channel configured -- logging actions to console only.")
     client = alpaca_client.get_client(cfg)
 
     day_pl_pct = alpaca_client.get_day_pl_pct(client)
@@ -86,6 +104,7 @@ def main() -> None:
         return
 
     equity = alpaca_client.get_equity(client)
+    available_cash = alpaca_client.get_cash(client)
     signal_state = state.load(cfg.STATE_FILE)
     actions_taken: list[str] = []
 
@@ -116,14 +135,19 @@ def main() -> None:
         print(f"[{symbol}] {signal.action}: {signal.reason} (held: {held_qty})")
 
         if signal.action == "BUY" and signal.action != previous and held_qty == 0:
-            notional = risk.dynamic_position_size_usd(equity, signal.conviction, cfg)
-            try:
-                alpaca_client.submit_buy(client, symbol, notional)
-                _text(cfg, f"BOUGHT ~${notional:.2f} of {symbol}: {signal.reason}")
-                state.set_peak_price(signal_state, symbol, current_price)
-                actions_taken.append(f"BOUGHT ~${notional:.2f} {symbol}")
-            except Exception as exc:
-                print(f"[{symbol}] buy order failed: {exc}", file=sys.stderr)
+            desired = risk.dynamic_position_size_usd(equity, signal.conviction, cfg)
+            notional = _cash_capped_notional(desired, available_cash)
+            if notional < MIN_BUY_USD:
+                print(f"[{symbol}] BUY skipped: insufficient cash (${available_cash:.2f} available, no margin used)")
+            else:
+                try:
+                    alpaca_client.submit_buy(client, symbol, notional)
+                    _text(cfg, f"BOUGHT ~${notional:.2f} of {symbol}: {signal.reason}")
+                    state.set_peak_price(signal_state, symbol, current_price)
+                    actions_taken.append(f"BOUGHT ~${notional:.2f} {symbol}")
+                    available_cash -= notional
+                except Exception as exc:
+                    print(f"[{symbol}] buy order failed: {exc}", file=sys.stderr)
 
         elif signal.action == "SELL" and signal.action != previous and held_qty > 0:
             try:
@@ -147,14 +171,19 @@ def main() -> None:
             candidates = []
 
         for signal, current_price in candidates:
-            notional = risk.dynamic_position_size_usd(equity, signal.conviction, cfg)
+            desired = risk.dynamic_position_size_usd(equity, signal.conviction, cfg)
+            notional = _cash_capped_notional(desired, available_cash)
             print(f"[{signal.symbol}] BUY (screener): {signal.reason}")
+            if notional < MIN_BUY_USD:
+                print(f"[{signal.symbol}] BUY skipped: insufficient cash (${available_cash:.2f} available, no margin used)")
+                continue
             try:
                 alpaca_client.submit_buy(client, signal.symbol, notional)
                 _text(cfg, f"BOUGHT ~${notional:.2f} of {signal.symbol} (screener pick): {signal.reason}")
                 state.set_action(signal_state, signal.symbol, "BUY")
                 state.set_peak_price(signal_state, signal.symbol, current_price)
                 actions_taken.append(f"BOUGHT ~${notional:.2f} {signal.symbol} (screener)")
+                available_cash -= notional
             except Exception as exc:
                 print(f"[{signal.symbol}] screener buy order failed: {exc}", file=sys.stderr)
 
